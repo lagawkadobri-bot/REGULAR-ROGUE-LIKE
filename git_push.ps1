@@ -3,7 +3,6 @@
 # --- SETTINGS ---
 $GIT_NAME = "lagawkadobri-bot"
 $GIT_EMAIL = "lagawkadobri@gmail.com"
-$REPO_URL = "https://github.com"
 # ----------------
 
 git config user.name $GIT_NAME
@@ -11,7 +10,7 @@ git config user.email $GIT_EMAIL
 git remote set-url origin $REPO_URL
 
 $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
-$commitMessage = "fix Ui + seting mods"
+$commitMessage = "menu"
 
 Write-Host "Adding files..." -ForegroundColor Cyan
 git add -A
