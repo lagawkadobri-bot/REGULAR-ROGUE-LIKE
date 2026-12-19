@@ -1,4 +1,6 @@
 #include "raylib.h"
+#include "gg.hpp"
+#include <algorithm>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -56,6 +58,8 @@ struct MenuResources {
 	bool hasBg = false;
 	Sound clickSound{};
 	bool hasClickSound = false;
+	Texture2D cursorTexture{};
+	bool hasCursorTexture = false;
 };
 
 struct UIButton {
@@ -115,9 +119,8 @@ void UnloadUIButton(UIButton& btn) {
 	}
 }
 
-bool UpdateAndDrawButton(UIButton& btn, Rectangle baseRect, float dt, const MenuResources& res, bool isExitIcon = false, bool interactable = true) {
-	Vector2 mousePos = GetMousePosition();
-	btn.isHovered = interactable && CheckCollisionPointRec(mousePos, baseRect);
+bool UpdateAndDrawButton(UIButton& btn, Rectangle baseRect, float dt, const MenuResources& res, Vector2 cursorPos, bool isExitIcon = false, bool interactable = true) {
+	btn.isHovered = interactable && CheckCollisionPointRec(cursorPos, baseRect);
 	bool clicked = false;
 
 	if (btn.isHovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
@@ -211,7 +214,6 @@ void DrawMenuBackground(const MenuResources& res, int screenW, int screenH) {
 		}
 	}
 }
-
 void OpenTelegramChannel(const char* domain, const char* webFallback) {
 	std::string tgUri = std::string("tg://resolve?domain=") + domain;
 	OpenURL(tgUri.c_str());
@@ -219,17 +221,50 @@ void OpenTelegramChannel(const char* domain, const char* webFallback) {
 		OpenURL(webFallback);
 	}
 }
+
+void UpdateVirtualCursor(Vector2& virtualMouse, int screenW, int screenH) {
+	if (!IsCursorHidden()) {
+		HideCursor();
+	}
+	Vector2 delta = GetMouseDelta();
+	virtualMouse.x = std::clamp(virtualMouse.x + delta.x, 0.0f, static_cast<float>(screenW));
+	virtualMouse.y = std::clamp(virtualMouse.y + delta.y, 0.0f, static_cast<float>(screenH));
+}
+
+void DrawCustomCursor(Vector2 pos, const MenuResources& res) {
+	if (res.hasCursorTexture) {
+		float w = static_cast<float>(res.cursorTexture.width);
+		float h = static_cast<float>(res.cursorTexture.height);
+		Rectangle src = { 0.0f, 0.0f, w, h };
+		Rectangle dst = { pos.x - w * 0.5f, pos.y - h * 0.5f, w, h };
+		DrawTexturePro(res.cursorTexture, src, dst, { 0.0f, 0.0f }, 0.0f, WHITE);
+	} else {
+		const float outerRadius = 11.0f;
+		const float armOffset = 5.0f;
+		const float armLen = 15.0f;
+
+		DrawRing(pos, outerRadius - 2.0f, outerRadius, 0.0f, 360.0f, 24, Color{ 120, 210, 255, 230 });
+		DrawLineEx({ pos.x - armLen, pos.y }, { pos.x - armOffset, pos.y }, 2.0f, RAYWHITE);
+		DrawLineEx({ pos.x + armOffset, pos.y }, { pos.x + armLen, pos.y }, 2.0f, RAYWHITE);
+		DrawLineEx({ pos.x, pos.y - armLen }, { pos.x, pos.y - armOffset }, 2.0f, RAYWHITE);
+		DrawLineEx({ pos.x, pos.y + armOffset }, { pos.x, pos.y + armLen }, 2.0f, RAYWHITE);
+		DrawCircleV(pos, 2.5f, Color{ 255, 95, 110, 255 });
+	}
+}
+
 void DrawSettingsOverlay(
 	bool& isSettingsOpen,
 	std::vector<UIButton>& settingsTabButtons,
 	UIButton& closeSettingsButton,
 	float dt,
 	const MenuResources& res,
+	Vector2 virtualMouse,
 	int screenW,
-	int screenH
+	int screenH,
+	bool handleEscape = true
 )
 {
-	if (IsKeyPressed(KEY_ESCAPE))
+	if (handleEscape && IsKeyPressed(KEY_ESCAPE))
 	{
 		isSettingsOpen = false;
 		return;
@@ -278,7 +313,7 @@ void DrawSettingsOverlay(
 		closeSize,
 		closeSize
 	};
-	if (UpdateAndDrawButton(closeSettingsButton, closeRect, dt, res, true, true))
+	if (UpdateAndDrawButton(closeSettingsButton, closeRect, dt, res, virtualMouse, true, true))
 	{
 		isSettingsOpen = false;
 	}
@@ -299,7 +334,7 @@ void DrawSettingsOverlay(
 			tabW,
 			tabH
 		};
-		if (UpdateAndDrawButton(settingsTabButtons[i], tabRect, dt, res, false, true))
+		if (UpdateAndDrawButton(settingsTabButtons[i], tabRect, dt, res, virtualMouse, false, true))
 		{
 			TraceLog(LOG_INFO, "Settings category clicked: %s", settingsTabButtons[i].label.c_str());
 		}
@@ -311,6 +346,7 @@ void RunMenu(
 	bool& exitGame,
 	bool& isSettingsOpen,
 	const MenuResources& res,
+	Vector2& virtualMouse,
 	bool& isFullscreenMode,
 	Rectangle& windowedBounds
 )
@@ -355,6 +391,8 @@ void RunMenu(
 
 		int screenW = GetScreenWidth();
 		int screenH = GetScreenHeight();
+		UpdateVirtualCursor(virtualMouse, screenW, screenH);
+
 		float margin = screenW * 0.025f;
 
 		// Отзеркаленный основной столбец кнопок (ближе к левому краю экрана)
@@ -398,7 +436,7 @@ void RunMenu(
 				mainBtnW,
 				mainBtnH
 			};
-			if (UpdateAndDrawButton(mainButtons[i], btnRect, dt, res, false, bgInteractable)) {
+			if (UpdateAndDrawButton(mainButtons[i], btnRect, dt, res, virtualMouse, false, bgInteractable)) {
 				TraceLog(LOG_INFO, "Menu button clicked: %s", mainButtons[i].label.c_str());
 				if (i == 0) {
 					currentState = GameState::GAME;
@@ -414,7 +452,7 @@ void RunMenu(
 			}
 		}
 
-		if (UpdateAndDrawButton(exitButton, exitRect, dt, res, true, bgInteractable)) {
+		if (UpdateAndDrawButton(exitButton, exitRect, dt, res, virtualMouse, true, bgInteractable)) {
 			exitGame = true;
 		}
 
@@ -426,7 +464,7 @@ void RunMenu(
 				sqSize,
 				sqSize
 			};
-			if (UpdateAndDrawButton(author2Buttons[col], r, dt, res, false, bgInteractable)) {
+			if (UpdateAndDrawButton(author2Buttons[col], r, dt, res, virtualMouse, false, bgInteractable)) {
 				TraceLog(LOG_INFO, "Author 2 link clicked: slot %d", col + 1);
 			}
 		}
@@ -439,9 +477,9 @@ void RunMenu(
 				sqSize,
 				sqSize
 			};
-			if (UpdateAndDrawButton(author1Buttons[col], r, dt, res, false, bgInteractable)) {
+			if (UpdateAndDrawButton(author1Buttons[col], r, dt, res, virtualMouse, false, bgInteractable)) {
 				if (col == 0) {
-					OpenURL("https://github.com/lagawkadobri-bot?tab=projects");
+					OpenURL("https://github.com");
 				} else if (col == 1) {
 					OpenTelegramChannel("lagawka", "https://t.me");
 				} else {
@@ -457,10 +495,14 @@ void RunMenu(
 				closeSettingsButton,
 				dt,
 				res,
+				virtualMouse,
 				screenW,
-				screenH
+				screenH,
+				true
 			);
 		}
+
+		DrawCustomCursor(virtualMouse, res);
 
 		EndDrawing();
 	}
@@ -481,96 +523,204 @@ void RunMenu(
     }
     UnloadUIButton(closeSettingsButton);
 }
-void RunPlaceholderState(GameState& currentState, bool& exitGame, GameState activeState, const char* title, bool& isFullscreenMode, Rectangle& windowedBounds)
-{
-    while (!WindowShouldClose() && !exitGame && currentState == activeState)
-    {
-        HandleGlobalWindowInput(isFullscreenMode, windowedBounds);
-        if (IsKeyPressed(KEY_ESCAPE))
-        {
-            currentState = GameState::MENU;
-        }
-        int screenW = GetScreenWidth();
-        int screenH = GetScreenHeight();
-        BeginDrawing();
-        ClearBackground(Color{ 22, 26, 36, 255 });
-        int titleSize = screenH / 16;
-        int hintSize = screenH / 32;
-        int titleW = MeasureText(title, titleSize);
-        const char* hint = "Press ESC to return to Menu";
-        int hintW = MeasureText(hint, hintSize);
-        DrawText(title, (screenW - titleW) / 2, screenH / 2 - titleSize, titleSize, RAYWHITE);
-        DrawText(hint, (screenW - hintW) / 2, screenH / 2 + hintSize, hintSize, LIGHTGRAY);
-        EndDrawing();
-    }
-}
-int main()
-{
-    SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_UNDECORATED);
-    InitWindow(1280, 720, "Game");
-    SetWindowMinSize(800, 600);
-    SetExitKey(KEY_NULL);
-    SetTargetFPS(60);
-    int monitor = GetCurrentMonitor();
-    int monitorW = GetMonitorWidth(monitor);
-    int monitorH = GetMonitorHeight(monitor);
-    SetWindowPosition(0, 0);
-    SetWindowSize(monitorW, monitorH);
-    bool isFullscreenMode = true;
-    Rectangle windowedBounds = { 100.0f, 100.0f, 1280.0f, 720.0f };
-    InitAudioDevice();
-    MenuResources menuRes;
-    if (FileExists("assets/menu/bg.png"))
-    {
-        menuRes.bgTexture = LoadTexture("assets/menu/bg.png");
-        menuRes.hasBg = (menuRes.bgTexture.id > 0);
-    }
-    if (FileExists("assets/menu/click.wav"))
-    {
-        menuRes.clickSound = LoadSound("assets/menu/click.wav");
-        menuRes.hasClickSound = (menuRes.clickSound.frameCount > 0);
-    }
-    else if (FileExists("assets/menu/click.ogg"))
-    {
-        menuRes.clickSound = LoadSound("assets/menu/click.ogg");
-        menuRes.hasClickSound = (menuRes.clickSound.frameCount > 0);
-    }
-    KeyBindings keyBindings;
-    (void)keyBindings;
 
-    GameState currentState = GameState::MENU;
-    bool exitGame = false;
-    bool isSettingsOpen = false;
-    while (!WindowShouldClose() && !exitGame)
-    {
-        switch (currentState)
-        {
-            case GameState::MENU:
-            RunMenu(currentState, exitGame, isSettingsOpen, menuRes, isFullscreenMode, windowedBounds);
-            break;
-            case GameState::GAME:
-            RunPlaceholderState(currentState, exitGame, GameState::GAME, "GAME MODE (PLACEHOLDER)", isFullscreenMode, windowedBounds);
-            break;
-            case GameState::CREDITS:
-            RunPlaceholderState(currentState, exitGame, GameState::CREDITS, "CREDITS (PLACEHOLDER)", isFullscreenMode, windowedBounds);
-            break;
-            case GameState::SHOP:
-            RunPlaceholderState(currentState, exitGame, GameState::SHOP, "SHOP (PLACEHOLDER)", isFullscreenMode, windowedBounds);
-            break;
-            case GameState::EXTRA:
-            RunPlaceholderState(currentState, exitGame, GameState::EXTRA, "EXTRA (PLACEHOLDER)", isFullscreenMode, windowedBounds);
-            break;
-        }
-    }
-    if (menuRes.hasBg)
-    {
-        UnloadTexture(menuRes.bgTexture);
-    }
-    if (menuRes.hasClickSound)
-    {
-        UnloadSound(menuRes.clickSound);
-    }
-    CloseAudioDevice();
-    CloseWindow();
-    return 0;
+void RunGame(
+	GameState& currentState,
+	bool& exitGame,
+	bool& isSettingsOpen,
+	const KeyBindings& keyBindings,
+	const MenuResources& res,
+	Vector2& virtualMouse,
+	bool& isFullscreenMode,
+	Rectangle& windowedBounds
+)
+{
+	int initW = GetScreenWidth();
+	int initH = GetScreenHeight();
+	Player player = InitPlayer({ initW * 0.5f, initH * 0.5f });
+
+	bool isPaused = false;
+	isSettingsOpen = false;
+
+	std::vector<UIButton> pauseButtons;
+	pauseButtons.push_back(CreateUIButton("Resume", "assets/menu/btn_resume.png"));
+	pauseButtons.push_back(CreateUIButton("Settings", "assets/menu/btn_settings.png"));
+	pauseButtons.push_back(CreateUIButton("Exit", "assets/menu/btn_exit_menu.png"));
+
+	std::vector<UIButton> settingsTabButtons;
+	settingsTabButtons.push_back(CreateUIButton("Controls", "assets/menu/btn_settings_controls.png"));
+	settingsTabButtons.push_back(CreateUIButton("Audio", "assets/menu/btn_settings_audio.png"));
+	settingsTabButtons.push_back(CreateUIButton("Graphics", "assets/menu/btn_settings_graphics.png"));
+	UIButton closeSettingsButton = CreateUIButton("", "assets/menu/btn_close.png");
+
+	while (!WindowShouldClose() && !exitGame && currentState == GameState::GAME)
+	{
+		HandleGlobalWindowInput(isFullscreenMode, windowedBounds);
+
+		float dt = GetFrameTime();
+		if (dt > 0.05f)
+		{
+			dt = 0.05f;
+		}
+
+		int screenW = GetScreenWidth();
+		int screenH = GetScreenHeight();
+		UpdateVirtualCursor(virtualMouse, screenW, screenH);
+
+		if (IsKeyPressed(KEY_ESCAPE))
+		{
+			if (isSettingsOpen)
+			{
+				isSettingsOpen = false;
+			}
+			else
+			{
+				isPaused = !isPaused;
+			}
+		}
+
+		if (!isPaused)
+		{
+			PlayerInputState inputState;
+			inputState.moveUp = IsActionDown(keyBindings, GameAction::MOVE_UP);
+			inputState.moveDown = IsActionDown(keyBindings, GameAction::MOVE_DOWN);
+			inputState.moveLeft = IsActionDown(keyBindings, GameAction::MOVE_LEFT);
+			inputState.moveRight = IsActionDown(keyBindings, GameAction::MOVE_RIGHT);
+
+			UpdatePlayer(player, inputState, virtualMouse, dt, screenW, screenH);
+		}
+
+		BeginDrawing();
+		ClearBackground(Color{ 24, 28, 36, 255 });
+
+		// Фоновая сетка игровой арены
+		int gridStep = 64;
+		Color arenaGridCol = { 255, 255, 255, 12 };
+		for (int x = 0; x < screenW; x += gridStep)
+		{
+			DrawLine(x, 0, x, screenH, arenaGridCol);
+		}
+		for (int y = 0; y < screenH; y += gridStep)
+		{
+			DrawLine(0, y, screenW, y, arenaGridCol);
+		}
+
+		DrawPlayer(player);
+
+		if (isPaused)
+		{
+			DrawRectangle(0, 0, screenW, screenH, Color{ 8, 10, 16, 165 });
+
+			int pauseTitleSize = screenH / 16;
+			if (pauseTitleSize < 22)
+			{
+				pauseTitleSize = 22;
+			}
+			const char* pauseTitle = "PAUSED";
+			int pauseTitleW = MeasureText(pauseTitle, pauseTitleSize);
+
+			float btnW = screenW * 0.24f;
+			float btnH = screenH * 0.082f;
+			float btnSpacing = screenH * 0.024f;
+			float totalPauseH = pauseButtons.size() * btnH + (pauseButtons.size() - 1) * btnSpacing;
+			float startX = (screenW - btnW) * 0.5f;
+			float startY = (screenH - totalPauseH) * 0.54f;
+
+			DrawText(
+				pauseTitle,
+				(screenW - pauseTitleW) / 2,
+				static_cast<int>(startY - pauseTitleSize * 1.6f),
+				pauseTitleSize,
+				RAYWHITE
+			);
+
+			bool pauseInteractable = !isSettingsOpen;
+			for (size_t i = 0; i < pauseButtons.size(); ++i)
+			{
+				Rectangle btnRect = {
+					startX,
+					startY + i * (btnH + btnSpacing),
+					btnW,
+					btnH
+				};
+				if (UpdateAndDrawButton(pauseButtons[i], btnRect, dt, res, virtualMouse, false, pauseInteractable))
+				{
+					if (i == 0)
+					{
+						isPaused = false;
+					}
+					else if (i == 1)
+					{
+						isSettingsOpen = true;
+					}
+					else if (i == 2)
+					{
+						isPaused = false;
+						isSettingsOpen = false;
+						currentState = GameState::MENU;
+					}
+				}
+			}
+
+			if (isSettingsOpen)
+			{
+				DrawSettingsOverlay(
+					isSettingsOpen,
+					settingsTabButtons,
+					closeSettingsButton,
+					dt,
+					res,
+					virtualMouse,
+					screenW,
+					screenH,
+					false
+				);
+			}
+		}
+
+		DrawCustomCursor(virtualMouse, res);
+
+		EndDrawing();
+	}
+
+	for (auto& btn : pauseButtons)
+	{
+		UnloadUIButton(btn);
+	}
+	for (auto& btn : settingsTabButtons)
+	{
+		UnloadUIButton(btn);
+	}
+	UnloadUIButton(closeSettingsButton);
+
+	UnloadPlayer(player);
+}
+
+void RunPlaceholderState(GameState& currentState, bool& exitGame, GameState activeState, const char* title, const MenuResources& res, Vector2& virtualMouse, bool& isFullscreenMode, Rectangle& windowedBounds)
+{
+	while (!WindowShouldClose() && !exitGame && currentState == activeState)
+	{
+		HandleGlobalWindowInput(isFullscreenMode, windowedBounds);
+		if (IsKeyPressed(KEY_ESCAPE))
+		{
+			currentState = GameState::MENU;
+		}
+		int screenW = GetScreenWidth();
+		int screenH = GetScreenHeight();
+		UpdateVirtualCursor(virtualMouse, screenW, screenH);
+
+		BeginDrawing();
+		ClearBackground(Color{ 22, 26, 36, 255 });
+		int titleSize = screenH / 16;
+		int hintSize = screenH / 32;
+		int titleW = MeasureText(title, titleSize);
+		const char* hint = "Press ESC to return to Menu";
+		int hintW = MeasureText(hint, hintSize);
+		DrawText(title, (screenW - titleW) / 2, screenH / 2 - titleSize, titleSize, RAYWHITE);
+		DrawText(hint, (screenW - hintW) / 2, screenH / 2 + hintSize, hintSize, LIGHTGRAY);
+
+		DrawCustomCursor(virtualMouse, res);
+
+		EndDrawing();
+	}
 }
