@@ -2,6 +2,8 @@
 #include "gg.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <ctime>
 #include <string>
 #include <vector>
 
@@ -229,6 +231,10 @@ void UpdateVirtualCursor(Vector2& virtualMouse, int screenW, int screenH) {
 	Vector2 delta = GetMouseDelta();
 	virtualMouse.x = std::clamp(virtualMouse.x + delta.x, 0.0f, static_cast<float>(screenW));
 	virtualMouse.y = std::clamp(virtualMouse.y + delta.y, 0.0f, static_cast<float>(screenH));
+
+	if (IsWindowFocused()) {
+		SetMousePosition(screenW / 2, screenH / 2);
+	}
 }
 
 void DrawCustomCursor(Vector2 pos, const MenuResources& res) {
@@ -532,9 +538,16 @@ void RunGame(
 	const MenuResources& res,
 	Vector2& virtualMouse,
 	bool& isFullscreenMode,
-	Rectangle& windowedBounds
+	Rectangle& windowedBounds,
+	FastRng& globalRng
 )
 {
+	(void)globalRng;
+
+	constexpr float TICK_DURATION = PLAYER_TICK_DT;
+	uint64_t currentTick = 0;
+	float tickAccumulator = 0.0f;
+
 	int initW = GetScreenWidth();
 	int initH = GetScreenHeight();
 	Player player = InitPlayer({ initW * 0.5f, initH * 0.5f });
@@ -557,11 +570,8 @@ void RunGame(
 	{
 		HandleGlobalWindowInput(isFullscreenMode, windowedBounds);
 
-		float dt = GetFrameTime();
-		if (dt > 0.05f)
-		{
-			dt = 0.05f;
-		}
+		float rawDt = GetFrameTime();
+		float dt = std::min(rawDt, 0.25f);
 
 		int screenW = GetScreenWidth();
 		int screenH = GetScreenHeight();
@@ -581,13 +591,20 @@ void RunGame(
 
 		if (!isPaused)
 		{
+			tickAccumulator += dt;
+
 			PlayerInputState inputState;
 			inputState.moveUp = IsActionDown(keyBindings, GameAction::MOVE_UP);
 			inputState.moveDown = IsActionDown(keyBindings, GameAction::MOVE_DOWN);
 			inputState.moveLeft = IsActionDown(keyBindings, GameAction::MOVE_LEFT);
 			inputState.moveRight = IsActionDown(keyBindings, GameAction::MOVE_RIGHT);
 
-			UpdatePlayer(player, inputState, virtualMouse, dt, screenW, screenH);
+			while (tickAccumulator >= TICK_DURATION)
+			{
+				UpdatePlayerTick(player, inputState, virtualMouse, screenW, screenH);
+				tickAccumulator -= TICK_DURATION;
+				currentTick++;
+			}
 		}
 
 		BeginDrawing();
@@ -606,6 +623,17 @@ void RunGame(
 		}
 
 		DrawPlayer(player);
+
+		// Отладочный HUD (левый верхний угол)
+		DrawFPS(14, 12);
+		const char* debugHudText = TextFormat(
+			"HP: %.2f / %.2f | Speed: %.1f | Tick: %llu",
+			FixedToFloat(player.currentHp),
+			FixedToFloat(player.currentStats.maxHp),
+			FixedToFloat(player.currentStats.moveSpeed),
+			static_cast<unsigned long long>(currentTick)
+		);
+		DrawText(debugHudText, 14, 36, 18, RAYWHITE);
 
 		if (isPaused)
 		{
@@ -723,4 +751,105 @@ void RunPlaceholderState(GameState& currentState, bool& exitGame, GameState acti
 
 		EndDrawing();
 	}
+}
+
+int main()
+{
+	SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_UNDECORATED);
+	InitWindow(1280, 720, "Game");
+	SetWindowMinSize(800, 600);
+	SetExitKey(KEY_NULL);
+	SetTargetFPS(60);
+
+	int monitor = GetCurrentMonitor();
+	int monitorW = GetMonitorWidth(monitor);
+	int monitorH = GetMonitorHeight(monitor);
+	SetWindowPosition(0, 0);
+	SetWindowSize(monitorW, monitorH);
+
+	bool isFullscreenMode = true;
+	Rectangle windowedBounds = { 100.0f, 100.0f, 1280.0f, 720.0f };
+
+	InitAudioDevice();
+	HideCursor();
+
+	Vector2 virtualMouse = {
+		static_cast<float>(GetScreenWidth()) * 0.5f,
+		static_cast<float>(GetScreenHeight()) * 0.5f
+	};
+
+	MenuResources menuRes;
+	if (FileExists("assets/menu/bg.png"))
+	{
+		menuRes.bgTexture = LoadTexture("assets/menu/bg.png");
+		menuRes.hasBg = (menuRes.bgTexture.id > 0);
+	}
+	if (FileExists("assets/menu/click.wav"))
+	{
+		menuRes.clickSound = LoadSound("assets/menu/click.wav");
+		menuRes.hasClickSound = (menuRes.clickSound.frameCount > 0);
+	}
+	else if (FileExists("assets/menu/click.ogg"))
+	{
+		menuRes.clickSound = LoadSound("assets/menu/click.ogg");
+		menuRes.hasClickSound = (menuRes.clickSound.frameCount > 0);
+	}
+	if (FileExists("assets/ui/cursor.png"))
+	{
+		menuRes.cursorTexture = LoadTexture("assets/ui/cursor.png");
+		menuRes.hasCursorTexture = (menuRes.cursorTexture.id > 0);
+	}
+
+	FastRng globalRng;
+	uint32_t initialSeed = static_cast<uint32_t>(std::time(nullptr)) ^ static_cast<uint32_t>(GetRandomValue(1, 2147483646));
+	if (initialSeed == 0u)
+	{
+		initialSeed = 0x9E3779B9u;
+	}
+	globalRng.state = initialSeed;
+
+	KeyBindings keyBindings;
+	GameState currentState = GameState::MENU;
+	bool exitGame = false;
+	bool isSettingsOpen = false;
+
+	while (!WindowShouldClose() && !exitGame)
+	{
+		switch (currentState)
+		{
+			case GameState::MENU:
+				RunMenu(currentState, exitGame, isSettingsOpen, menuRes, virtualMouse, isFullscreenMode, windowedBounds);
+				break;
+			case GameState::GAME:
+				RunGame(currentState, exitGame, isSettingsOpen, keyBindings, menuRes, virtualMouse, isFullscreenMode, windowedBounds, globalRng);
+				break;
+			case GameState::CREDITS:
+				RunPlaceholderState(currentState, exitGame, GameState::CREDITS, "CREDITS (PLACEHOLDER)", menuRes, virtualMouse, isFullscreenMode, windowedBounds);
+				break;
+			case GameState::SHOP:
+				RunPlaceholderState(currentState, exitGame, GameState::SHOP, "SHOP (PLACEHOLDER)", menuRes, virtualMouse, isFullscreenMode, windowedBounds);
+				break;
+			case GameState::EXTRA:
+				RunPlaceholderState(currentState, exitGame, GameState::EXTRA, "EXTRA (PLACEHOLDER)", menuRes, virtualMouse, isFullscreenMode, windowedBounds);
+				break;
+		}
+	}
+
+	if (menuRes.hasBg)
+	{
+		UnloadTexture(menuRes.bgTexture);
+	}
+	if (menuRes.hasClickSound)
+	{
+		UnloadSound(menuRes.clickSound);
+	}
+	if (menuRes.hasCursorTexture)
+	{
+		UnloadTexture(menuRes.cursorTexture);
+	}
+
+	ShowCursor();
+	CloseAudioDevice();
+	CloseWindow();
+	return 0;
 }
