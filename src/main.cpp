@@ -1,10 +1,13 @@
 #include "raylib.h"
 #include "gg.hpp"
+#include "mob.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <ctime>
 #include <string>
+#include <thread>
 #include <vector>
 
 enum class GameState {
@@ -31,6 +34,18 @@ struct KeyBindings {
 	int moveRight = KEY_D;
 	int interact = KEY_E;
 	int dash = KEY_SPACE;
+	std::array<int, 10> activeSlots = {
+		KEY_ONE,
+		KEY_TWO,
+		KEY_THREE,
+		KEY_FOUR,
+		KEY_FIVE,
+		KEY_SIX,
+		KEY_SEVEN,
+		KEY_EIGHT,
+		KEY_NINE,
+		KEY_ZERO
+	};
 };
 
 int GetBoundKey(const KeyBindings& bindings, GameAction action) {
@@ -539,18 +554,72 @@ void RunGame(
 	Vector2& virtualMouse,
 	bool& isFullscreenMode,
 	Rectangle& windowedBounds,
-	FastRng& globalRng
+	FastRng& globalRng,
+	GameConfigDatabase& configDb
 )
 {
-	(void)globalRng;
-
 	constexpr float TICK_DURATION = PLAYER_TICK_DT;
 	uint64_t currentTick = 0;
 	float tickAccumulator = 0.0f;
 
+	const unsigned int workerThreadsCount = std::max(1u, std::thread::hardware_concurrency());
+
+	MobSystem::InitMobSystem();
+	MobSystem::LoadEntitiesConfig("config/entities.txt");
+
 	int initW = GetScreenWidth();
 	int initH = GetScreenHeight();
 	Player player = InitPlayer({ initW * 0.5f, initH * 0.5f });
+
+	Camera2D worldCamera{};
+	worldCamera.target = { 0.0f, 0.0f };
+	worldCamera.offset = { 0.0f, 0.0f };
+	worldCamera.rotation = 0.0f;
+	worldCamera.zoom = 1.0f;
+
+	TriggerContext triggerCtx{};
+	triggerCtx.player = &player;
+	triggerCtx.db = &configDb;
+	triggerCtx.rng = &globalRng;
+	triggerCtx.onSpawnEntity = [](int entityId, int32_t count, Vector2 pos, int32_t angle) {
+		for (int32_t i = 0; i != count && count > 0; ++i)
+		{
+			MobSystem::SpawnEntity(entityId, pos, angle, nullptr);
+		}
+	};
+	triggerCtx.checkEntityAlive = [](int entityId) {
+		const auto& entities = MobSystem::GetLiveEntities();
+		for (const auto& ent : entities)
+		{
+			if (ent.alive && (ent.uid == entityId || ent.template_id == entityId))
+			{
+				return true;
+			}
+		}
+		return false;
+	};
+	triggerCtx.countEnemiesInRadius = [](Vector2 center, float radius) {
+		int count = 0;
+		float rSq = radius * radius;
+		const auto& entities = MobSystem::GetLiveEntities();
+		for (const auto& ent : entities)
+		{
+			if (!ent.alive)
+			{
+				continue;
+			}
+			float dx = ent.position.x - center.x;
+			float dy = ent.position.y - center.y;
+			if (!((dx * dx + dy * dy) > rSq))
+			{
+				count++;
+			}
+		}
+		return count;
+	};
+
+	std::vector<MobSystem::PlayerHitEvent> playerHitsBuffer;
+	std::vector<MobSystem::WorldPickup> collectedPickupsBuffer;
 
 	bool isPaused = false;
 	isSettingsOpen = false;
@@ -589,6 +658,120 @@ void RunGame(
 			}
 		}
 
+		// Тестовые горячие клавиши (F2 — спавн врага/пикапа, F3 — выдача тестового предмета/активки)
+		if (!isPaused && IsKeyPressed(KEY_F2))
+		{
+			Vector2 spawnPos = {
+				player.position.x + static_cast<float>(GetRandomValue(-220, 220)),
+				player.position.y + static_cast<float>(GetRandomValue(-160, 160))
+			};
+			int spawnedUid = MobSystem::SpawnEntity(1, spawnPos, 0, nullptr);
+			int pickupIdToSpawn = configDb.pickups.empty() ? 1 : configDb.pickups.begin()->first;
+			MobSystem::SpawnWorldPickup(pickupIdToSpawn, { spawnPos.x + 28.0f, spawnPos.y }, 1, GOLD);
+			TraceLog(LOG_INFO, "TEST F2: Spawned entity uid=%d and pickup id=%d", spawnedUid, pickupIdToSpawn);
+		}
+
+		if (!isPaused && IsKeyPressed(KEY_F3))
+		{
+			if (!configDb.items.empty())
+			{
+				bool gaveAny = false;
+				for (const auto& kv : configDb.items)
+				{
+					if (kv.second.isActive && GiveItemToPlayer(player, configDb, kv.first, 1))
+					{
+						TraceLog(LOG_INFO, "TEST F3: Gave active item id=%d (%s)", kv.first, kv.second.name.c_str());
+						gaveAny = true;
+						break;
+					}
+				}
+				if (!gaveAny)
+				{
+					int firstItemId = configDb.items.begin()->first;
+					GiveItemToPlayer(player, configDb, firstItemId, 1);
+					TraceLog(LOG_INFO, "TEST F3: Gave item id=%d", firstItemId);
+				}
+			}
+			else
+			{
+				ModifyPlayerResource(player, RES_CURRENCY_START, 10);
+				TraceLog(LOG_INFO, "TEST F3: config/items.txt empty, added +10 test currency (ID %d)", RES_CURRENCY_START);
+			}
+		}
+
+		// Использование слотов активок (0..9) по забинденным клавишам
+		if (!isPaused)
+		{
+			for (size_t slotIdx = 0; slotIdx < keyBindings.activeSlots.size(); ++slotIdx)
+			{
+				int boundKey = keyBindings.activeSlots[slotIdx];
+				if (boundKey != KEY_NULL && IsKeyPressed(boundKey))
+				{
+					UseActiveItem(player, static_cast<int>(slotIdx), triggerCtx);
+				}
+			}
+		}
+
+		MobSystem::EntityWorldContext worldCtx{};
+		worldCtx.player_pos = player.position;
+		worldCtx.player_radius = player.size * 0.5f;
+		worldCtx.player_alive = (player.currentHp > 0);
+		worldCtx.camera = worldCamera;
+		worldCtx.screen_width = screenW;
+		worldCtx.screen_height = screenH;
+		worldCtx.on_entity_tick_triggers = [&](int entityUid, int templateId, int buildIndex, Vector2 pos, int32_t lookAngle, bool isOffscreen) {
+			(void)entityUid;
+			(void)pos;
+			(void)lookAngle;
+			const MobSystem::EntityTemplate* tmpl = MobSystem::GetEntityTemplate(templateId);
+			if (tmpl != nullptr && buildIndex >= 0 && buildIndex < static_cast<int>(tmpl->item_builds.size()))
+			{
+				TriggerContext mobTrigCtx = triggerCtx;
+				mobTrigCtx.activeEvent = TriggerCondition::PASSIVE;
+				mobTrigCtx.isOffscreen = isOffscreen;
+				for (int itemOrTrigId : tmpl->item_builds[buildIndex])
+				{
+					ExecuteTrigger(itemOrTrigId, mobTrigCtx, 1, 0);
+				}
+			}
+		};
+		worldCtx.on_entity_death_triggers = [&](int entityUid, int templateId, int buildIndex, Vector2 pos, int32_t lookAngle) {
+			(void)entityUid;
+			(void)pos;
+			(void)lookAngle;
+			const MobSystem::EntityTemplate* tmpl = MobSystem::GetEntityTemplate(templateId);
+			if (tmpl != nullptr && buildIndex >= 0 && buildIndex < static_cast<int>(tmpl->item_builds.size()))
+			{
+				TriggerContext mobTrigCtx = triggerCtx;
+				mobTrigCtx.activeEvent = TriggerCondition::ON_ENTITY_ALIVE;
+				for (int itemOrTrigId : tmpl->item_builds[buildIndex])
+				{
+					ExecuteTrigger(itemOrTrigId, mobTrigCtx, 1, 0);
+				}
+			}
+		};
+		worldCtx.on_roll_drop = [&](int dropId, Vector2 pos, int32_t luck) {
+			std::vector<DropResult> drops = RollDropTable(dropId, configDb, globalRng, luck);
+			for (size_t i = 0; i < drops.size(); ++i)
+			{
+				Vector2 dropPos = { pos.x + static_cast<float>(i * 14), pos.y };
+				MobSystem::SpawnWorldPickup(drops[i].targetId, dropPos, static_cast<int>(drops[i].amount), GOLD);
+			}
+		};
+		worldCtx.get_pickup_name = [&](int pickupId) {
+			auto it = configDb.pickups.find(pickupId);
+			if (it != configDb.pickups.end() && !it->second.displayName.empty())
+			{
+				return it->second.displayName;
+			}
+			auto itemIt = configDb.items.find(pickupId);
+			if (itemIt != configDb.items.end() && !itemIt->second.name.empty())
+			{
+				return itemIt->second.name;
+			}
+			return std::string("Pickup #") + std::to_string(pickupId);
+		};
+
 		if (!isPaused)
 		{
 			tickAccumulator += dt;
@@ -598,43 +781,220 @@ void RunGame(
 			inputState.moveDown = IsActionDown(keyBindings, GameAction::MOVE_DOWN);
 			inputState.moveLeft = IsActionDown(keyBindings, GameAction::MOVE_LEFT);
 			inputState.moveRight = IsActionDown(keyBindings, GameAction::MOVE_RIGHT);
+			inputState.attackHold = IsMouseButtonDown(MOUSE_BUTTON_LEFT);
+			inputState.attackReleased = IsMouseButtonReleased(MOUSE_BUTTON_LEFT);
 
 			while (tickAccumulator >= TICK_DURATION)
 			{
-				UpdatePlayerTick(player, inputState, virtualMouse, screenW, screenH);
-				tickAccumulator -= TICK_DURATION;
-				currentTick++;
-			}
-		}
+				triggerCtx.activeEvent = TriggerCondition::PASSIVE;
+				triggerCtx.isOffscreen = false;
+				UpdatePlayerTick(player, inputState, virtualMouse, screenW, screenH, &triggerCtx);
 
-		BeginDrawing();
-		ClearBackground(Color{ 24, 28, 36, 255 });
+				worldCtx.player_pos = player.position;
+				worldCtx.player_alive = (player.currentHp > 0);
+				playerHitsBuffer.clear();
+				MobSystem::UpdateEntitiesTick(worldCtx, playerHitsBuffer);
 
-		// Фоновая сетка игровой арены
-		int gridStep = 64;
-		Color arenaGridCol = { 255, 255, 255, 12 };
-		for (int x = 0; x < screenW; x += gridStep)
+				for (const auto& hit : playerHitsBuffer)
+				{
+					ModifyPlayerResource(player, RES_CURRENT_HP, -hit.raw_damage);
+					TriggerContext hurtCtx = triggerCtx;
+					hurtCtx.activeEvent = TriggerCondition::ON_HURT_GREATER;
+					hurtCtx.eventValue = hit.raw_damage;
+					hurtCtx.eventEntityId = hit.source_template_id;
+					for (const auto& passive : player.passiveItems)
+					{
+						auto itemIt = configDb.items.find(passive.itemId);
+						if (itemIt != configDb.items.end())
+						{
+							for (int trigId : itemIt->second.triggers)
+							{
+								ExecuteTrigger(trigId, hurtCtx, passive.stackCount, 0);
+							}
+						}
+					}
+				}
+
+				// Подбор лута с полу при контакте с игроком
+				collectedPickupsBuffer.clear();
+				if (MobSystem::CollectPickupsInRadius(player.position, player.size * 0.65f, collectedPickupsBuffer) > 0)
+				{
+					for (const auto& picked : collectedPickupsBuffer)
+					{
+						auto pDefIt = configDb.pickups.find(picked.pickup_id);
+						if (pDefIt != configDb.pickups.end())
+						{
+							const PickupDef& pDef = pDefIt->second;
+							int64_t finalAmount = (picked.count > 0) ? (pDef.defaultAmount * picked.count) : pDef.defaultAmount;
+							if (pDef.targetType == DropTargetType::ITEM)
+							{
+								GiveItemToPlayer(player, configDb, pDef.targetId, static_cast<int32_t>(finalAmount));
+							}
+							else
+							{
+								ModifyPlayerResource(player, pDef.targetId, finalAmount);
+							}
+						}
+						else
+						{
+							ModifyPlayerResource(player, RES_CURRENCY_START, picked.count);
+}
+}
+}
+tickAccumulator -= TICK_DURATION;
+currentTick++;
+}
+}
+// Подсчёт чанков по 3 зонам LOD для отладочного HUD
+int activeChunksCount = 0;
+int bufferChunksCount = 0;
+int frozenChunksCount = 0;
+{
+std::vector<int64_t> seenChunks;
+const auto& liveEntities = MobSystem::GetLiveEntities();
+seenChunks.reserve(liveEntities.size());
+Vector2 camCenter = {
+worldCamera.target.x + (screenW * 0.5f - worldCamera.offset.x) / worldCamera.zoom,
+worldCamera.target.y + (screenH * 0.5f - worldCamera.offset.y) / worldCamera.zoom
+};
+float activeHalfW = (screenW * 0.5f) / worldCamera.zoom + MobSystem::CHUNK_SIZE * 1.5f;
+float activeHalfH = (screenH * 0.5f) / worldCamera.zoom + MobSystem::CHUNK_SIZE * 1.5f;
+float bufferHalfW = (screenW * 1.0f) / worldCamera.zoom + MobSystem::CHUNK_SIZE * 2.0f;
+float bufferHalfH = (screenH * 1.0f) / worldCamera.zoom + MobSystem::CHUNK_SIZE * 2.0f;
+for (const auto& ent : liveEntities)
+{
+if (!ent.alive)
+{
+continue;
+}
+if (std::find(seenChunks.begin(), seenChunks.end(), ent.chunk_key) != seenChunks.end())
+{
+continue;
+}
+seenChunks.push_back(ent.chunk_key);
+float dx = std::abs(ent.position.x - camCenter.x);
+float dy = std::abs(ent.position.y - camCenter.y);
+if (dx <= activeHalfW && dy <= activeHalfH)
+{
+activeChunksCount++;
+}
+else if (dx <= bufferHalfW && dy <= bufferHalfH)
+{
+bufferChunksCount++;
+}
+else
+{
+frozenChunksCount++;
+}
+}
+}
+BeginDrawing();
+ClearBackground(Color{ 24, 28, 36, 255 });
+// Фоновая сетка игровой арены
+int gridStep = 64;
+Color arenaGridCol = { 255, 255, 255, 12 };
+for (int x = 0; x < screenW; x += gridStep)
+{
+DrawLine(x, 0, x, screenH, arenaGridCol);
+}
+for (int y = 0; y < screenH; y += gridStep)
+{
+DrawLine(0, y, screenW, y, arenaGridCol);
+}
+// Отрисовка видимых чанков сущностей и лежащего лута
+MobSystem::DrawEntitiesAndPickups(worldCtx);
+		// Всплывающее название лута при наведении виртуального курсора
+		std::string hoveredPickupName;
+		Vector2 hoveredPickupWorldPos{};
+		if (MobSystem::GetHoveredPickupTooltip(virtualMouse, worldCtx, hoveredPickupName, hoveredPickupWorldPos))
 		{
-			DrawLine(x, 0, x, screenH, arenaGridCol);
+			Vector2 tipScreenPos = GetWorldToScreen2D(hoveredPickupWorldPos, worldCamera);
+			int tipFontSize = 16;
+			int tipTextW = MeasureText(hoveredPickupName.c_str(), tipFontSize);
+			int boxX = (int)(tipScreenPos.x - tipTextW * 0.5f - 6.0f);
+			int boxY = (int)(tipScreenPos.y - 34.0f);
+			DrawRectangle(boxX, boxY, tipTextW + 12, tipFontSize + 8, Color{ 15, 18, 26, 220 });
+			DrawRectangleLines(boxX, boxY, tipTextW + 12, tipFontSize + 8, GOLD);
+			DrawText(hoveredPickupName.c_str(), boxX + 6, boxY + 4, tipFontSize, GOLD);
 		}
-		for (int y = 0; y < screenH; y += gridStep)
-		{
-			DrawLine(0, y, screenW, y, arenaGridCol);
-		}
-
 		DrawPlayer(player);
-
 		// Отладочный HUD (левый верхний угол)
 		DrawFPS(14, 12);
-		const char* debugHudText = TextFormat(
-			"HP: %.2f / %.2f | Speed: %.1f | Tick: %llu",
+		const char* hudLine1 = TextFormat(
+			"HP: %.2f / %.2f | Speed: %.1f | Tick: %llu | Threads: %u",
 			FixedToFloat(player.currentHp),
 			FixedToFloat(player.currentStats.maxHp),
 			FixedToFloat(player.currentStats.moveSpeed),
-			static_cast<unsigned long long>(currentTick)
+			(unsigned long long)currentTick,
+			workerThreadsCount
 		);
-		DrawText(debugHudText, 14, 36, 18, RAYWHITE);
-
+		DrawText(hudLine1, 14, 34, 17, RAYWHITE);
+		const char* hudLine2 = TextFormat(
+			"Chunks [Active: %d | Buffer: %d | Frozen: %d] | Entities: %d | Pickups: %d",
+			activeChunksCount,
+			bufferChunksCount,
+			frozenChunksCount,
+			(int)MobSystem::GetLiveEntities().size(),
+			(int)MobSystem::GetWorldPickups().size()
+		);
+		DrawText(hudLine2, 14, 54, 16, Color{ 170, 215, 255, 255 });
+		// Строка валют (ID >= RES_CURRENCY_START)
+		std::string currencyStr = "Currencies: ";
+		if (player.currencies.empty())
+		{
+			currencyStr += "none";
+		}
+		else
+		{
+			bool firstCur = true;
+			for (const auto& curKv : player.currencies)
+			{
+				if (!firstCur)
+				{
+					currencyStr += ", ";
+				}
+				currencyStr += "#" + std::to_string(curKv.first) + "=" + std::to_string(curKv.second);
+				firstCur = false;
+			}
+		}
+		DrawText(currencyStr.c_str(), 14, 74, 16, GOLD);
+		// Слоты активок (0..9) с таймером КД
+		int slotBoxSize = 44;
+		int slotGap = 6;
+		int slotsStartX = 14;
+		int slotsStartY = screenH - slotBoxSize - 14;
+		for (int s = 0; s < player.maxActiveSlots && s < 10; ++s)
+		{
+			int bx = slotsStartX + s * (slotBoxSize + slotGap);
+			Rectangle sRect = {
+				(float)bx,
+				(float)slotsStartY,
+				(float)slotBoxSize,
+				(float)slotBoxSize
+			};
+			bool hasItem = (s < (int)player.activeItems.size() && player.activeItems[s].itemId != 0);
+			int32_t cdTicks = hasItem ? player.activeItems[s].cooldownRemainingTicks : 0;
+			Color bgCol = hasItem ? Color{ 42, 54, 76, 230 } : Color{ 26, 30, 40, 200 };
+			Color borderCol = (hasItem && cdTicks == 0) ? Color{ 110, 210, 140, 255 } : Color{ 95, 110, 135, 255 };
+			DrawRectangleRec(sRect, bgCol);
+			DrawRectangleLinesEx(sRect, 1.5f, borderCol);
+			int keyNum = (s + 1) % 10;
+			DrawText(TextFormat("%d", keyNum), bx + 4, slotsStartY + 3, 12, LIGHTGRAY);
+			if (hasItem)
+			{
+				DrawText(TextFormat("ID:%d", player.activeItems[s].itemId), bx + 4, slotsStartY + 17, 11, RAYWHITE);
+				if (cdTicks > 0)
+				{
+					float cdSec = (float)cdTicks * TICK_DURATION;
+					DrawText(TextFormat("%.1fs", cdSec), bx + 4, slotsStartY + 30, 11, Color{ 255, 130, 130, 255 });
+				}
+				else
+				{
+					DrawText("RDY", bx + 4, slotsStartY + 30, 11, Color{ 120, 240, 150, 255 });
+				}
+			}
+		}
+DrawText("[F2] Spawn Mob/Loot  [F3] Give Item  [1-0] Active Slots", 14, slotsStartY - 20, 14, Color{ 165, 175, 195, 220 });
 		if (isPaused)
 		{
 			DrawRectangle(0, 0, screenW, screenH, Color{ 8, 10, 16, 165 });
@@ -722,7 +1082,10 @@ void RunGame(
 	UnloadUIButton(closeSettingsButton);
 
 	UnloadPlayer(player);
+	MobSystem::UnloadEntitiesResources();
+	MobSystem::ShutdownMobSystem();
 }
+
 
 void RunPlaceholderState(GameState& currentState, bool& exitGame, GameState activeState, const char* title, const MenuResources& res, Vector2& virtualMouse, bool& isFullscreenMode, Rectangle& windowedBounds)
 {
@@ -808,6 +1171,16 @@ int main()
 	}
 	globalRng.state = initialSeed;
 
+	GameConfigDatabase configDb;
+	if (!DirectoryExists("config"))
+	{
+		TraceLog(LOG_WARNING, "Config directory 'config/' not found. Running with empty defaults.");
+	}
+	else
+	{
+		LoadAllPlayerConfigs(configDb, "config");
+	}
+
 	KeyBindings keyBindings;
 	GameState currentState = GameState::MENU;
 	bool exitGame = false;
@@ -821,7 +1194,7 @@ int main()
 				RunMenu(currentState, exitGame, isSettingsOpen, menuRes, virtualMouse, isFullscreenMode, windowedBounds);
 				break;
 			case GameState::GAME:
-				RunGame(currentState, exitGame, isSettingsOpen, keyBindings, menuRes, virtualMouse, isFullscreenMode, windowedBounds, globalRng);
+				RunGame(currentState, exitGame, isSettingsOpen, keyBindings, menuRes, virtualMouse, isFullscreenMode, windowedBounds, globalRng, configDb);
 				break;
 			case GameState::CREDITS:
 				RunPlaceholderState(currentState, exitGame, GameState::CREDITS, "CREDITS (PLACEHOLDER)", menuRes, virtualMouse, isFullscreenMode, windowedBounds);
@@ -847,6 +1220,8 @@ int main()
 	{
 		UnloadTexture(menuRes.cursorTexture);
 	}
+
+	UnloadAllPlayerConfigs(configDb);
 
 	ShowCursor();
 	CloseAudioDevice();
