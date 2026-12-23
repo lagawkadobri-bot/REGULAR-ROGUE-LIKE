@@ -16,19 +16,6 @@ namespace {
         return { v.x * invLen, v.y * invLen };
     }
 
-    float ClampFloat(float value, float minVal, float maxVal) {
-        if (maxVal < minVal) {
-            return (minVal + maxVal) * 0.5f;
-        }
-        if (value < minVal) {
-            return minVal;
-        }
-        if (value > maxVal) {
-            return maxVal;
-        }
-        return value;
-    }
-
     int32_t ClampInt32FromInt64(int64_t val, int32_t minVal, int32_t maxVal) {
         if (val < static_cast<int64_t>(minVal)) {
             return minVal;
@@ -83,14 +70,26 @@ namespace {
         return (cut == std::string::npos) ? line : line.substr(0, cut);
     }
 
-    std::vector<std::string> SplitString(const std::string& s, char delimiter) {
-        std::vector<std::string> parts;
+    std::vector/*<std::string>*/<std::string> SplitString(const std::string& s, char delimiter) {
+        std::vector/*<std::string>*/<std::string> parts;
         std::stringstream ss(s);
         std::string item;
         while (std::getline(ss, item, delimiter)) {
             std::string t = Trim(item);
             if (!t.empty()) {
                 parts.push_back(t);
+            }
+        }
+        return parts;
+    }
+
+    std::vector/*<std::string>*/<std::string> SplitByWhitespace(const std::string& s) {
+        std::vector/*<std::string>*/<std::string> parts;
+        std::stringstream ss(s);
+        std::string item;
+        while (ss >> item) {
+            if (!item.empty()) {
+                parts.push_back(item);
             }
         }
         return parts;
@@ -288,15 +287,21 @@ buff.remainingTicks = trig.durationTicks;
 player.activeBuffs.push_back(buff);
 }
 }
-// 2. Спавн сущности (снаряда/миньона/эффекта) с умножением количества на multiplier
-if (branch.spawnEntityId != 0 && branch.spawnCount > 0 && ctx.onSpawnEntity) {
-const int64_t totalSpawn = static_cast<int64_t>(branch.spawnCount) * mult64;
-const int32_t clampedSpawn = ClampInt32FromInt64(totalSpawn, 0, std::numeric_limits<int32_t>::max());
-if (clampedSpawn > 0) {
-ctx.onSpawnEntity(branch.spawnEntityId, clampedSpawn, player.position, player.lookAngle);
-}
-}
-// 3. Вызов дочерних триггеров (до 10 штук) с передачей multiplier * call_mult
+        // 2. Спавн сущности (снаряда/миньона/эффекта) с умножением количества на multiplier
+        if (branch.spawnEntityId != 0 && branch.spawnCount > 0 && ctx.onSpawnEntity) {
+            const int64_t totalSpawn = static_cast<int64_t>(branch.spawnCount) * mult64;
+            const int32_t clampedSpawn = ClampInt32FromInt64(totalSpawn, 0, std::numeric_limits/*<int32_t>*/<int32_t>::max());
+            if (clampedSpawn > 0) {
+                ctx.onSpawnEntity(branch.spawnEntityId, clampedSpawn, player.position, player.lookAngle);
+            }
+        }
+
+        // 2.1. Спавн блока в мировых координатах игрока
+        if (branch.spawnBlockId > 0 && ctx.onSpawnBlock) {
+            ctx.onSpawnBlock(branch.spawnBlockId, player.position, player.lookAngle);
+        }
+
+        // 3. Вызов дочерних триггеров (до 10 штук) с передачей multiplier * call_mult
 for (const TriggerCallEntry& call : branch.callTriggers) {
 if (call.triggerId == 0) {
 continue;
@@ -521,19 +526,23 @@ current.onSuccess.modResId = static_cast<int>(ParseInt64Safe(val, -1));
 current.onSuccess.modResVal = ParseInt64Safe(val, 0);
 } else if (key == "ON_SUCCESS.SPAWN_ENTITY_ID" || key == "SUCCESS_SPAWN_ENTITY_ID" || key == "SPAWN_ENTITY_ID") {
 current.onSuccess.spawnEntityId = static_cast<int>(ParseInt64Safe(val, 0));
-} else if (key == "ON_SUCCESS.SPAWN_COUNT" || key == "SUCCESS_SPAWN_COUNT" || key == "SPAWN_COUNT") {
-current.onSuccess.spawnCount = static_cast<int32_t>(ParseInt64Safe(val, 0));
-} else if (key == "ON_FAIL.CALL_TRIGGERS" || key == "FAIL_CALL_TRIGGERS") {
-ParseCallTriggersList(val, current.onFail.callTriggers);
-} else if (key == "ON_FAIL.MOD_RES_ID" || key == "FAIL_MOD_RES_ID") {
-current.onFail.modResId = static_cast<int>(ParseInt64Safe(val, -1));
-} else if (key == "ON_FAIL.MOD_RES_VAL" || key == "FAIL_MOD_RES_VAL") {
-current.onFail.modResVal = ParseInt64Safe(val, 0);
-} else if (key == "ON_FAIL.SPAWN_ENTITY_ID" || key == "FAIL_SPAWN_ENTITY_ID") {
-current.onFail.spawnEntityId = static_cast<int>(ParseInt64Safe(val, 0));
-} else if (key == "ON_FAIL.SPAWN_COUNT" || key == "FAIL_SPAWN_COUNT") {
-current.onFail.spawnCount = static_cast<int32_t>(ParseInt64Safe(val, 0));
-}
+        } else if (key == "ON_SUCCESS.SPAWN_COUNT" || key == "SUCCESS_SPAWN_COUNT" || key == "SPAWN_COUNT") {
+            current.onSuccess.spawnCount = static_cast/*<int32_t>*/<int32_t>(ParseInt64Safe(val, 0));
+        } else if (key == "ON_SUCCESS.SPAWN_BLOCK" || key == "SUCCESS_SPAWN_BLOCK" || key == "SPAWN_BLOCK") {
+            current.onSuccess.spawnBlockId = static_cast/*<int>*/<int>(ParseInt64Safe(val, 0));
+        } else if (key == "ON_FAIL.CALL_TRIGGERS" || key == "FAIL_CALL_TRIGGERS") {
+            ParseCallTriggersList(val, current.onFail.callTriggers);
+        } else if (key == "ON_FAIL.MOD_RES_ID" || key == "FAIL_MOD_RES_ID") {
+            current.onFail.modResId = static_cast/*<int>*/<int>(ParseInt64Safe(val, -1));
+        } else if (key == "ON_FAIL.MOD_RES_VAL" || key == "FAIL_MOD_RES_VAL") {
+            current.onFail.modResVal = ParseInt64Safe(val, 0);
+        } else if (key == "ON_FAIL.SPAWN_ENTITY_ID" || key == "FAIL_SPAWN_ENTITY_ID") {
+            current.onFail.spawnEntityId = static_cast/*<int>*/<int>(ParseInt64Safe(val, 0));
+        } else if (key == "ON_FAIL.SPAWN_COUNT" || key == "FAIL_SPAWN_COUNT") {
+            current.onFail.spawnCount = static_cast/*<int32_t>*/<int32_t>(ParseInt64Safe(val, 0));
+        } else if (key == "ON_FAIL.SPAWN_BLOCK" || key == "FAIL_SPAWN_BLOCK") {
+            current.onFail.spawnBlockId = static_cast/*<int>*/<int>(ParseInt64Safe(val, 0));
+        }
 }
 commitBlock();
 return true;
@@ -754,33 +763,141 @@ current.defaultAmount = ParseInt64Safe(val, 1);
 commitBlock();
 return true;
 }
+bool LoadCharactersConfig(const std::string& path, GameConfigDatabase& db) {
+    std::ifstream file(path);
+    if (!file.is_open()) {
+        return false;
+    }
+
+    CharacterDef current{};
+    bool inBlock = false;
+    std::string rawLine;
+
+    auto commitBlock = [&]() {
+        if (inBlock && current.id != 0) {
+            if (!current.portraitPath.empty() && FileExists(current.portraitPath.c_str())) {
+                current.portrait = LoadTexture(current.portraitPath.c_str());
+                current.hasPortrait = (current.portrait.id > 0);
+            } else {
+                current.hasPortrait = false;
+            }
+            db.characters.push_back(current);
+        }
+    };
+
+    while (std::getline(file, rawLine)) {
+        std::string line = Trim(StripComments(rawLine));
+        if (line.empty()) {
+            continue;
+        }
+
+        if (ToUpper(line) == "[CHARACTER]") {
+            commitBlock();
+            current = CharacterDef{};
+            inBlock = true;
+            continue;
+        }
+
+        if (!inBlock) {
+            continue;
+        }
+
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) {
+            continue;
+        }
+
+        const std::string key = ToUpper(Trim(line.substr(0, eq)));
+        const std::string val = Trim(line.substr(eq + 1));
+
+        if (key == "ID") {
+            current.id = static_cast/*<int>*/<int>(ParseInt64Safe(val, 0));
+        } else if (key == "NAME") {
+            current.name = val;
+        } else if (key == "DESCRIPTION") {
+            current.description = val;
+        } else if (key == "PORTRAIT_PATH") {
+            current.portraitPath = val;
+        } else if (key == "MAX_HP") {
+            current.baseStats.maxHp = std::max(1, static_cast/*<int32_t>*/<int32_t>(ParseInt64Safe(val, 3000)));
+        } else if (key == "SPAWN_HP") {
+            current.baseStats.spawnHp = std::max(1, static_cast/*<int32_t>*/<int32_t>(ParseInt64Safe(val, 3000)));
+        } else if (key == "MOVE_SPEED") {
+            current.baseStats.moveSpeed = std::max(0, static_cast/*<int32_t>*/<int32_t>(ParseInt64Safe(val, 300000)));
+        } else if (key == "DAMAGE_MULT") {
+            current.baseStats.damageMult = std::max(0, static_cast/*<int32_t>*/<int32_t>(ParseInt64Safe(val, 1000)));
+        } else if (key == "FIRERATE_DIV" || key == "FIRE_RATE_DIV") {
+            current.baseStats.fireRateDiv = std::max(1, static_cast/*<int32_t>*/<int32_t>(ParseInt64Safe(val, 1000)));
+        } else if (key == "PROJ_SPEED_MULT") {
+            current.baseStats.projSpeedMult = std::max(0, static_cast/*<int32_t>*/<int32_t>(ParseInt64Safe(val, 1000)));
+        } else if (key == "PROJ_SIZE_MULT") {
+            current.baseStats.projSizeMult = std::max(0, static_cast/*<int32_t>*/<int32_t>(ParseInt64Safe(val, 1000)));
+        } else if (key == "RANGE_MULT") {
+            current.baseStats.rangeMult = std::max(0, static_cast/*<int32_t>*/<int32_t>(ParseInt64Safe(val, 1000)));
+        } else if (key == "LUCK") {
+            current.baseStats.luck = static_cast/*<int32_t>*/<int32_t>(ParseInt64Safe(val, 0));
+        } else if (key == "CRIT_CHANCE") {
+            current.baseStats.critChance = std::clamp(
+                static_cast/*<int32_t>*/<int32_t>(ParseInt64Safe(val, 50000000)),
+                0,
+                static_cast/*<int32_t>*/<int32_t>(RNG_ROLL_MAX)
+            );
+        } else if (key == "CRIT_MULT") {
+            current.baseStats.critMult = std::max(0, static_cast/*<int32_t>*/<int32_t>(ParseInt64Safe(val, 2000)));
+        } else if (key == "MAX_ACTIVE_SLOTS") {
+            current.maxActiveSlots = std::clamp(static_cast/*<int>*/<int>(ParseInt64Safe(val, 2)), 0, 10);
+        } else if (key == "STARTING_ITEMS") {
+            current.startingItems.clear();
+            for (const std::string& tok : SplitByWhitespace(val)) {
+                const int itemId = static_cast/*<int>*/<int>(ParseInt64Safe(tok, 0));
+                if (itemId != 0) {
+                    current.startingItems.push_back(itemId);
+                }
+            }
+        }
+    }
+
+    commitBlock();
+    return true;
+}
+
 bool LoadAllPlayerConfigs(GameConfigDatabase& db, const std::string& configDir) {
-UnloadAllPlayerConfigs(db);
-const bool okTriggers = LoadTriggersConfig(configDir + "/triggers.txt", db);
-const bool okItems    = LoadItemsConfig(configDir + "/items.txt", db);
-const bool okDrops    = LoadDropsConfig(configDir + "/drops.txt", db);
-const bool okPickups  = LoadPickupsConfig(configDir + "/pickups.txt", db);
-return okTriggers && okItems && okDrops && okPickups;
+    UnloadAllPlayerConfigs(db);
+    const bool okTriggers   = LoadTriggersConfig(configDir + "/triggers.txt", db);
+    const bool okItems      = LoadItemsConfig(configDir + "/items.txt", db);
+    const bool okDrops      = LoadDropsConfig(configDir + "/drops.txt", db);
+    const bool okPickups    = LoadPickupsConfig(configDir + "/pickups.txt", db);
+    const bool okCharacters = LoadCharactersConfig(configDir + "/characters.txt", db);
+    return okTriggers && okItems && okDrops && okPickups && okCharacters;
 }
+
 void UnloadAllPlayerConfigs(GameConfigDatabase& db) {
-for (auto& kv : db.items) {
-if (kv.second.hasTexture) {
-UnloadTexture(kv.second.texture);
-kv.second.texture = { 0 };
-kv.second.hasTexture = false;
-}
-}
-for (auto& kv : db.pickups) {
-if (kv.second.hasTexture) {
-UnloadTexture(kv.second.texture);
-kv.second.texture = { 0 };
-kv.second.hasTexture = false;
-}
-}
-db.triggers.clear();
-db.items.clear();
-db.drops.clear();
-db.pickups.clear();
+    for (auto& kv : db.items) {
+        if (kv.second.hasTexture) {
+            UnloadTexture(kv.second.texture);
+            kv.second.texture = { 0 };
+            kv.second.hasTexture = false;
+        }
+    }
+    for (auto& kv : db.pickups) {
+        if (kv.second.hasTexture) {
+            UnloadTexture(kv.second.texture);
+            kv.second.texture = { 0 };
+            kv.second.hasTexture = false;
+        }
+    }
+    for (CharacterDef& ch : db.characters) {
+        if (ch.hasPortrait) {
+            UnloadTexture(ch.portrait);
+            ch.portrait = { 0 };
+            ch.hasPortrait = false;
+        }
+    }
+    db.triggers.clear();
+    db.items.clear();
+    db.drops.clear();
+    db.pickups.clear();
+    db.characters.clear();
 }
 // --- 6. Единая мульти-функция воспроизведения триггеров ---
 void ExecuteTrigger(int triggerId, TriggerContext& ctx, int32_t multiplier, int depth) {
@@ -832,28 +949,52 @@ ApplyTriggerBranch(trig, trig.onFail, ctx, multiplier, depth);
 }
 // --- 7. Жизненный цикл и предметы персонажа ---
 Player InitPlayer(Vector2 startPos) {
-Player player{};
-player.position = startPos;
-player.size = 50.0f;
-player.lookDir = { 1.0f, 0.0f };
-player.moveAngle = 0;
-player.lookAngle = 0;
-player.baseStats = PlayerStats{};
-player.currentStats = player.baseStats;
-player.currentHp = std::min(player.currentStats.spawnHp, player.currentStats.maxHp);
-player.prevTickHp = player.currentHp;
-player.maxActiveSlots = 6;
-const char* bodyPath = "assets/player/body.png";
-if (FileExists(bodyPath)) {
-player.bodyTexture = LoadTexture(bodyPath);
-player.hasBodyTexture = (player.bodyTexture.id > 0);
+    Player player{};
+    player.position = startPos;
+    player.size = 50.0f;
+    player.lookDir = { 1.0f, 0.0f };
+    player.moveAngle = 0;
+    player.lookAngle = 0;
+    player.baseStats = PlayerStats{};
+    player.currentStats = player.baseStats;
+    player.currentHp = std::min(player.currentStats.spawnHp, player.currentStats.maxHp);
+    player.prevTickHp = player.currentHp;
+    player.maxActiveSlots = 6;
+
+    const char* bodyPath = "assets/player/body.png";
+    if (FileExists(bodyPath)) {
+        player.bodyTexture = LoadTexture(bodyPath);
+        player.hasBodyTexture = (player.bodyTexture.id > 0);
+    }
+
+    const char* eyePath = "assets/player/eye.png";
+    if (FileExists(eyePath)) {
+        player.eyeTexture = LoadTexture(eyePath);
+        player.hasEyeTexture = (player.eyeTexture.id > 0);
+    }
+
+    return player;
 }
-const char* eyePath = "assets/player/eye.png";
-if (FileExists(eyePath)) {
-player.eyeTexture = LoadTexture(eyePath);
-player.hasEyeTexture = (player.eyeTexture.id > 0);
-}
-return player;
+
+Player InitPlayerFromCharacter(const CharacterDef& charDef, const GameConfigDatabase& db, Vector2 startPos) {
+    Player player = InitPlayer(startPos);
+    player.baseStats = charDef.baseStats;
+    if (player.baseStats.maxHp < 1) {
+        player.baseStats.maxHp = 1;
+    }
+    if (player.baseStats.fireRateDiv < 1) {
+        player.baseStats.fireRateDiv = 1;
+    }
+    player.currentStats = player.baseStats;
+    player.currentHp = std::min(player.currentStats.spawnHp, player.currentStats.maxHp);
+    player.prevTickHp = player.currentHp;
+    player.maxActiveSlots = std::clamp(charDef.maxActiveSlots, 0, 10);
+
+    for (int itemId : charDef.startingItems) {
+        GiveItemToPlayer(player, db, itemId, 1);
+    }
+
+    return player;
 }
 void UnloadPlayer(Player& player) {
 if (player.hasBodyTexture) {
@@ -1026,8 +1167,12 @@ DrawText(label.c_str(), boxX + padX, boxY + padY, fontSize, RAYWHITE);
 }
 }
 // --- 9. Тиковое обновление персонажа ---
-void UpdatePlayerTick(Player& player, const PlayerInputState& input, Vector2 virtualCursorPos, int screenWidth, int screenHeight, TriggerContext* ctx) {
-// 1. Обновление таймеров КД триггеров и слотов активок
+void UpdatePlayerTick(Player& player, const PlayerInputState& input, Vector2 targetWorldPos, int screenWidth, int screenHeight, TriggerContext* ctx) {
+    (void)screenWidth;
+    (void)screenHeight;
+
+    // 1. Обновление таймеров КД триггеров и слотов активок
+
 for (auto it = player.triggerCooldowns.begin(); it != player.triggerCooldowns.end();) {
 if (it->second > 1) {
 it->second -= 1;
@@ -1069,20 +1214,17 @@ if (moveDir.x != 0.0f || moveDir.y != 0.0f) {
 moveDir = NormalizeSafe(moveDir, { 0.0f, 0.0f });
 player.moveAngle = VectorToAngle3600(moveDir);
 }
-const float moveSpeedPx = FixedToFloat(player.currentStats.moveSpeed);
-player.position.x += moveDir.x * moveSpeedPx * PLAYER_TICK_DT;
-player.position.y += moveDir.y * moveSpeedPx * PLAYER_TICK_DT;
-// 4. Ограничение границами экрана (с учётом половины размера квадрата)
-const float halfSize = player.size * 0.5f;
-player.position.x = ClampFloat(player.position.x, halfSize, static_cast<float>(screenWidth) - halfSize);
-player.position.y = ClampFloat(player.position.y, halfSize, static_cast<float>(screenHeight) - halfSize);
-// 5. Расчёт нормализованного вектора взгляда и угла lookAngle (0..3599) на виртуальный курсор
-const Vector2 toCursor = {
-virtualCursorPos.x - player.position.x,
-virtualCursorPos.y - player.position.y
-};
-player.lookDir = NormalizeSafe(toCursor, player.lookDir);
-player.lookAngle = VectorToAngle3600(player.lookDir);
+    const float moveSpeedPx = FixedToFloat(player.currentStats.moveSpeed);
+    player.position.x += moveDir.x * moveSpeedPx * PLAYER_TICK_DT;
+    player.position.y += moveDir.y * moveSpeedPx * PLAYER_TICK_DT;
+
+    // 4. Расчёт нормализованного вектора взгляда и угла lookAngle (0..3599) в мировых координатах
+    const Vector2 toTarget = {
+        targetWorldPos.x - player.position.x,
+        targetWorldPos.y - player.position.y
+    };
+    player.lookDir = NormalizeSafe(toTarget, player.lookDir);
+    player.lookAngle = VectorToAngle3600(player.lookDir);
 // 6. Исполнение триггеров стакнутых пассивок (multiplier = stackCount)
 if (ctx != nullptr && ctx->db != nullptr) {
 ctx->player = &player;

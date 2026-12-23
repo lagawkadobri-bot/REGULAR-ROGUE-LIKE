@@ -96,11 +96,12 @@ struct TriggerCallEntry {
 };
 
 struct TriggerActionBranch {
-    std::vector<TriggerCallEntry> callTriggers; // До 10 дочерних триггеров с call_mult
+    std::vector/*<TriggerCallEntry>*/<TriggerCallEntry> callTriggers; // До 10 дочерних триггеров с call_mult
     int modResId = -1;                          // -1 = не изменять ресурс
     int64_t modResVal = 0;                      // Значение изменения ресурса/стата
     int spawnEntityId = 0;                      // 0 = не спавнить сущность
     int32_t spawnCount = 0;                     // Базовое количество спавна
+    int spawnBlockId = 0;                       // 0 = не спавнить блок
 };
 
 struct TriggerDef {
@@ -195,12 +196,27 @@ struct PickupDef {
     int64_t defaultAmount = 1;
 };
 
+// --- 7.5. Шаблоны персонажей (config/characters.txt) ---
+struct CharacterDef {
+    int id = 0;
+    std::string name;
+    std::string description;
+    std::string portraitPath;
+    Texture2D portrait = { 0 };
+    bool hasPortrait = false;
+
+    PlayerStats baseStats{};
+    int maxActiveSlots = 2; // 0 .. 10
+    std::vector/*<int>*/<int> startingItems; // ID стартовых пассивок/активок из items.txt
+};
+
 // --- 8. База конфигов ядра ---
 struct GameConfigDatabase {
-    std::unordered_map<int, TriggerDef> triggers;
-    std::unordered_map<int, ItemDef> items;
-    std::unordered_map<int, DropTableDef> drops;
-    std::unordered_map<int, PickupDef> pickups;
+    std::unordered_map/*<int, TriggerDef>*/<int, TriggerDef> triggers;
+    std::unordered_map/*<int, ItemDef>*/<int, ItemDef> items;
+    std::unordered_map/*<int, DropTableDef>*/<int, DropTableDef> drops;
+    std::unordered_map/*<int, PickupDef>*/<int, PickupDef> pickups;
+    std::vector/*<CharacterDef>*/<CharacterDef> characters; // Упорядоченный список для меню выбора персонажа
 };
 
 // --- 9. Игрок и контекст выполнения триггеров ---
@@ -250,6 +266,7 @@ struct TriggerContext {
     bool isOffscreen = false;   // Находится ли источник вне экрана
 
     // Внешние колбэки для связи с модулем мобов/снарядов без жёстких зависимостей
+    std::function<void(int blockId, Vector2 worldPos, int32_t lookAngle)> onSpawnBlock;
     std::function<void(int entityId, int32_t count, Vector2 pos, int32_t angle)> onSpawnEntity;
     std::function<bool(int entityId)> checkEntityAlive;
     std::function<int(Vector2 center, float radius)> countEnemiesInRadius;
@@ -261,11 +278,12 @@ struct TriggerContext {
 int64_t GetPlayerResource(const Player& p, int resId);
 void ModifyPlayerResource(Player& p, int resId, int64_t delta);
 
-// Парсинг конфигов (config/triggers.txt, config/items.txt, config/drops.txt, config/pickups.txt)
+// Парсинг конфигов (config/triggers.txt, config/items.txt, config/drops.txt, config/pickups.txt, config/characters.txt)
 bool LoadTriggersConfig(const std::string& path, GameConfigDatabase& db);
 bool LoadItemsConfig(const std::string& path, GameConfigDatabase& db);
 bool LoadDropsConfig(const std::string& path, GameConfigDatabase& db);
 bool LoadPickupsConfig(const std::string& path, GameConfigDatabase& db);
+bool LoadCharactersConfig(const std::string& path, GameConfigDatabase& db);
 bool LoadAllPlayerConfigs(GameConfigDatabase& db, const std::string& configDir = "config");
 void UnloadAllPlayerConfigs(GameConfigDatabase& db);
 
@@ -274,6 +292,7 @@ void ExecuteTrigger(int triggerId, TriggerContext& ctx, int32_t multiplier = 1, 
 
 // Инициализация и выгрузка персонажа
 Player InitPlayer(Vector2 startPos);
+Player InitPlayerFromCharacter(const CharacterDef& charDef, const GameConfigDatabase& db, Vector2 startPos);
 void UnloadPlayer(Player& player);
 
 // Подбор предметов (стакинг пассивок или установка в слоты активок) и активация слота
@@ -285,7 +304,7 @@ bool UseActiveItem(Player& player, int slotIndex, TriggerContext& ctx);
 std::vector<DropResult> RollDropTable(int dropId, const GameConfigDatabase& db, FastRng& rng, int32_t luck);
 // Отрисовка лежащего на полу лута (pickups.txt) с текстом при наведении курсора
 void DrawWorldPickup(const PickupDef& pickup, Vector2 worldPos, Vector2 virtualCursorPos, int64_t amount = 1);
-// Тиковое обновление персонажа с фиксированным шагом PLAYER_TICK_DT (0.01 сек)
-void UpdatePlayerTick(Player& player, const PlayerInputState& input, Vector2 virtualCursorPos, int screenWidth, int screenHeight, TriggerContext* ctx = nullptr);
+// Тиковое обновление персонажа с фиксированным шагом PLAYER_TICK_DT (0.01 сек) в бесконечном мире
+void UpdatePlayerTick(Player& player, const PlayerInputState& input, Vector2 targetWorldPos, int screenWidth = 0, int screenHeight = 0, TriggerContext* ctx = nullptr);
 // Отрисовка персонажа и индикатора направления взгляда
 void DrawPlayer(const Player& player);
